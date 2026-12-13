@@ -320,10 +320,11 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 					// Hook events mark exact transitions, so no debounce.
 					debounce = 0
 					if !hookModeActive {
-						// Switching detection source is not a task transition:
-						// adopt the hook state without notifying. This also
-						// suppresses the "finished" notification that terminal
-						// inference produced for the idle screen after startup.
+						// Switching detection source. kiro-cli runs SessionStart
+						// together with the first prompt, so the first hook state
+						// is normally running: a real task start that must be
+						// notified. A first state of waiting is adopted silently,
+						// because switching sources is not a task transition.
 						hookModeActive = true
 						if lastState == "" {
 							standalone.TaskStartMu.Lock()
@@ -331,8 +332,13 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 							standalone.TaskStartMu.Unlock()
 						}
 						lastState = state
-						lastNotifiedState = state
 						stateChangeTime = now
+						if state == StateWaiting {
+							lastNotifiedState = state
+						} else {
+							// Notify on the next tick (debounce is 0 here).
+							lastNotifiedState = StateWaiting
+						}
 						logToFile(standalone, "PID %d: switched to kiro-cli hook detection (%s)", cmd.Process.Pid, state)
 						continue
 					}
