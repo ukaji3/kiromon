@@ -120,6 +120,8 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  kiromon -s <name> -d -r <regex>   - Custom prompt pattern for waiting state")
 	fmt.Fprintln(os.Stderr, "  kiromon -l                        - List all monitored processes")
 	fmt.Fprintln(os.Stderr, "  kiromon -init                     - Create default config file")
+	fmt.Fprintln(os.Stderr, "  kiromon -init-hooks               - Create kiro-cli hook file (~/.kiro/hooks/kiromon.json)")
+	fmt.Fprintln(os.Stderr, "  kiromon -hook                     - Receive a kiro-cli hook event on stdin (run by kiro-cli)")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Standalone mode (run + monitor in one process):")
 	fmt.Fprintln(os.Stderr, "  kiromon -c <cmd> [-ms <msg>] [-me <msg>] [-log <path>] [-min-duration <dur>] [--] <command> [args...]")
@@ -267,12 +269,12 @@ func runStandalone() {
 	}
 
 	config := &StandaloneConfig{
-		Command:       command,
-		StartMsg:      startMsg,
-		EndMsg:        endMsg,
-		LogFile:       logFile,
-		Syslog:        syslogWriter,
-		MinDuration:   minDuration,
+		Command:     command,
+		StartMsg:    startMsg,
+		EndMsg:      endMsg,
+		LogFile:     logFile,
+		Syslog:      syslogWriter,
+		MinDuration: minDuration,
 	}
 
 	runWrapper(cmdArgs, config)
@@ -610,6 +612,9 @@ func printStatus(name string, status *Status) {
 	fmt.Printf("PID: %d\n", status.PID)
 	fmt.Printf("Current line: %q\n", status.LastLine)
 	fmt.Printf("Idle detected: %v\n", status.IdleDetected)
+	if status.Detection != "" {
+		fmt.Printf("Detection: %s\n", status.Detection)
+	}
 	fmt.Printf("Idle: %.1f seconds\n", status.IdleSeconds)
 	fmt.Printf("Updated: %s\n", status.UpdatedAt.Format("15:04:05"))
 	fmt.Println()
