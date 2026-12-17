@@ -26,7 +26,7 @@ go install github.com/ukaji3/kiromon@latest
 ```bash
 git clone https://github.com/ukaji3/kiromon.git
 cd kiromon
-go build -o kiromon .
+go build -o kiromon ./cmd/kiromon
 ```
 
 ## 使い方
@@ -44,9 +44,6 @@ kiromon -c voicevox-speak-standalone -ms "{time}、タスクを開始したの�
 
 # macOSのsayコマンドで読み上げ（開始・終了両方）
 kiromon -c say -ms "{time}、タスクを開始したのだ" -me "{time}、タスクを終了したのだ。処理時間は、{duration}だったのだ。" kiro-cli chat -a -r
-
-# カスタムプロンプトパターン
-kiromon -c notify-send -me "完了" -r '> ?$'
 ```
 
 #### オプション
@@ -56,8 +53,8 @@ kiromon -c notify-send -me "完了" -r '> ?$'
 | `-c <cmd>` | 状態変化時に実行するコマンド（必須） |
 | `-ms <msg>` | 開始時（running状態）のメッセージ。省略時は開始時の通知なし |
 | `-me <msg>` | 終了時（waiting状態）のメッセージ。省略時は終了時の通知なし |
-| `-r <regex>` | カスタムプロンプトパターン（デフォルト: `> ?$`） |
-| `-log <path>` | ログファイルパス（デフォルト: `kiromon.log`） |
+| `-log <path>` | ログファイルパス。省略時はファイルに出力せず、syslog にだけ記録する（設定ファイルの `log_path` でも指定できる） |
+| `-min-duration <dur>` | これより短いタスクでは終了を通知しない（開始の通知は出る）。`5s`、`1m30s` のように指定する |
 | `--` | これ以降を監視対象コマンドとして扱う（オプションの区切り） |
 
 #### プレースホルダ
@@ -85,8 +82,8 @@ kiromon -c notify-send -ms "開始" -me "完了" -- some-cmd --verbose --debug
 
 #### 動作
 
-- 監視ログは `kiromon.log` に出力（`-log` で変更可能）
-- 通知コマンドの出力も同ファイルに記録
+- 監視ログは syslog に出力（`journalctl -t kiromon` で確認できる）。`-log` か設定ファイルの `log_path` を指定すると、そのファイルにも出力
+- 通知コマンドの出力も同じ出力先に記録
 - ターミナルにはコマンドの出力のみ表示
 - 状態変化後1秒間安定してから通知（デバウンス処理）
 - 起動してから最初に Enter キーが押されるまでは、画面出力から推定した状態変化を通知しない。起動直後の入力待ちを「タスクの終了」と通知しないため。端末が標準入力に送る応答（カーソル位置、背景色、フォーカスの通知など）は Enter とみなさない。フック連携による状態変化は、この対象にならない
@@ -126,7 +123,7 @@ kiromon -c say -ms "開始" -me "終了。{duration}かかりました" kiro-cli
 |-------------------|---------------|
 | UserPromptSubmit（プロンプトの送信） | running（開始を通知） |
 | Stop（ターンの終了） | waiting（終了を通知） |
-| SessionStart | セッションを記録（kiro-cli 3.10.2 では最初のプロンプトと同時に実行される） |
+| SessionStart | セッションを記録（kiro-cli 3.10.2 と 3.11.1 では最初のプロンプトと同時に実行される） |
 | SessionEnd | そのセッションの記録を削除 |
 | （Stop のないターン終了） | waiting（終了を通知）。下の「中断したターン」を参照 |
 
@@ -139,14 +136,14 @@ kiromon -c say -ms "開始" -me "終了。{duration}かかりました" kiro-cli
 
 #### 中断したターン
 
-Ctrl+C でターンを中断すると、kiro-cli は Stop フックを実行しません（kiro-cli 3.10.2 で確認。Esc での中断は未確認）。
+Ctrl+C でターンを中断すると、kiro-cli は Stop フックを実行しません（kiro-cli 3.10.2 と 3.11.1 で確認。Esc での中断は未確認）。
 このため kiromon は、フックの状態が running のあいだ画面出力も見て、次の3つがそろったらターンが終わったとみなし、終了を通知します。
 
 1. プロンプトの送信より後に、入力欄に待機中の表示（`ask a question or describe a task`）が描かれた
 2. そのあと、作業中の表示（`Kiro is working`）が描かれていない
 3. 出力が3秒以上止まっている
 
-kiro-cli 3.10.2 での実測では、中断から終了の通知まで約7秒かかりました（ストリーミング中・思考中の中断とも6.6秒）。中断の直後と約3秒後に描画があり、そこからさらに3秒待つためです。
+kiro-cli 3.11.1 での実測では、中断から終了の通知まで約7秒かかりました（ストリーミング中・思考中の中断とも6.6秒）。中断の直後と約3秒後に描画があり、そこからさらに3秒待つためです。
 次のプロンプトを送信すると running に戻り、開始が通知されます。中断後に入力欄へ文字を打つだけでは running に戻りません。
 
 #### 制限
@@ -276,8 +273,9 @@ kiromonはファイルベースのIPCを使用して、ラッパープロセス�
   "updated_at": "2024-01-01T12:01:00Z",
   "last_lines": ["output line 1", "output line 2"],
   "last_line": "> ",
-  "prompt_matched": true,
-  "idle_seconds": 5.2
+  "idle_detected": true,
+  "idle_seconds": 5.2,
+  "detection": "pty"
 }
 ```
 
@@ -288,7 +286,7 @@ kiromonはファイルベースのIPCを使用して、ラッパープロセス�
 | `pid` | プロセスID |
 | `last_lines` | 直近20行の出力 |
 | `last_line` | 現在の行（プロンプト検出用） |
-| `prompt_matched` | プロンプトパターンにマッチしたか |
+| `idle_detected` | 画面出力からの推定で入力待ちと判定したか（フックで検出しているあいだも参考値として記録） |
 | `idle_seconds` | 最後のI/Oからの経過秒数 |
 | `detection` | 状態の検出方法。`hook`（kiro-cli のフック）または `pty`（画面出力からの推定） |
 
@@ -324,7 +322,7 @@ done
 
 ## 設定ファイル
 
-`~/.config/kiromon/config.yaml` でデフォルト設定を管理できます（オプション）。
+`~/.config/kiromon/config.yaml` でデフォルト設定を管理できます（オプション）。環境変数 `XDG_CONFIG_HOME` が設定されているときは `$XDG_CONFIG_HOME/kiromon/config.yaml` を使います。
 
 `kiromon -init` で設定ファイルのテンプレートを作成できます。
 
@@ -338,16 +336,11 @@ default_command: notify-send
 log_path: ~/kiromon.log
 
 # コマンドごとのプリセット
-# プロンプトパターンはコマンドごとに異なるため、プリセットで個別に設定
-# パターンは行中に含まれるかどうかでマッチします
 presets:
   kiro-cli:
     command: voicevox-speak-standalone
-    prompt_pattern: '!> '
     start_msg: "{time}、タスクを開始したのだ"
     end_msg: "{time}、タスクを終了したのだ。処理時間は、{duration}だったのだ。"
-  python:
-    prompt_pattern: '>>> '
 ```
 
 設定ファイルが存在しない場合は、組み込みのデフォルト値が使用されます。

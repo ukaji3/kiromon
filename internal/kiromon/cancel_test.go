@@ -20,7 +20,7 @@ func TestOutputTrackerPlaceholders(t *testing.T) {
 		wantMarkerAt float64 // seconds; 0 = never seen
 	}{
 		{"nothing drawn", []string{"hello\r\n"}, false, 0},
-		{"idle box then a cancelled line (kiro-cli 3.10.2 after Ctrl+C)",
+		{"idle box then a cancelled line (kiro-cli 3.11.1 after Ctrl+C)",
 			[]string{"\x1b[2K› ask a question or describe a task ↵\r\n• Cancelled streaming"}, true, 1},
 		{"working placeholder after the idle box",
 			[]string{"› ask a question or describe a task", "\r› Kiro is working · 2s · Type to steer"}, false, 1},
