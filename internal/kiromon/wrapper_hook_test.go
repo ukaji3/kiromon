@@ -309,7 +309,7 @@ func TestWrapperHookDetectionSilentSwitch(t *testing.T) {
 }
 
 // TestWrapperHookDetectionCancelledTurn reproduces a turn cancelled with
-// Ctrl+C in kiro-cli 3.10.2: no Stop hook, the input box goes back to its idle
+// Ctrl+C in kiro-cli 3.11.1: no Stop hook, the input box goes back to its idle
 // placeholder, a "Cancelled streaming" line follows and the screen goes
 // quiet. The turn must end about cancelIdleThreshold later, the next prompt
 // must start a new task, and neither an idle box left over from before the

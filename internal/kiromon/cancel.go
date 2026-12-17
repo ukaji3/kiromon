@@ -2,13 +2,13 @@ package kiromon
 
 // Inferring a cancelled kiro-cli turn.
 //
-// kiro-cli 3.10.2 does not run the Stop hook when a turn is cancelled with
-// Ctrl+C, so under hook detection the state would stay running until the end
-// of the next turn. The input box placeholder tells the two states apart:
+// kiro-cli 3.10.2 and 3.11.1 do not run the Stop hook when a turn is cancelled
+// with Ctrl+C, so under hook detection the state would stay running until the
+// end of the next turn. The input box placeholder tells the two states apart:
 // while a turn runs it reads "Kiro is working · 2s · ..." and is redrawn every
 // second; when kiro-cli waits for input it reads promptMarker
-// ("ask a question or describe a task"). After a cancel, kiro-cli draws the
-// idle placeholder and then a "Cancelled ..." line elsewhere on the screen,
+// ("ask a question or describe a task"). After a cancel, kiro-cli 3.11.1 draws
+// the idle placeholder and then a "Cancelled ..." line elsewhere on the screen,
 // so the idle placeholder is the last placeholder drawn but not the last text.
 //
 // cancelInferred combines these signals. It is evaluated only while the hook
