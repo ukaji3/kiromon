@@ -109,6 +109,20 @@ func (hs *HookState) AggregateState() string {
 	return StateWaiting
 }
 
+// RunningSince returns the latest time a tracked session entered the running
+// state (its last UserPromptSubmit), or the zero time when none is running.
+// A change of this value marks a new prompt even if the aggregate state stays
+// running, for example after a turn that ended without a Stop hook.
+func (hs *HookState) RunningSince() time.Time {
+	var latest time.Time
+	for _, s := range hs.Sessions {
+		if s.State == StateRunning && s.Since.After(latest) {
+			latest = s.Since
+		}
+	}
+	return latest
+}
+
 // hookStatePath returns the hook state file path for a wrapper process.
 // The suffix is not .json so that status-file scans ignore it.
 func hookStatePath(dir string, wrapperPID int) string {

@@ -153,6 +153,7 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 	}()
 
 	// Copy pty to stdout (with buffering and activity tracking)
+	screen := &outputTracker{}
 	go func() {
 		buf := make([]byte, 4096)
 		lineBuf := strings.Builder{}
@@ -171,6 +172,10 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 			activityMu.Lock()
 			lastActivity = time.Now()
 			activityMu.Unlock()
+
+			// Cancelled-turn inference sees all output, including the
+			// echo-suppression window below (see outputTracker).
+			screen.feed(buf[:n], time.Now())
 
 			// Skip currentLine update if stdin input was recent (echo suppression)
 			stdinMu.RLock()
@@ -238,6 +243,8 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 	var hookState string    // last aggregated hook state; "" until a hook reports
 	var hookModeActive bool // standalone notifier has switched to hook detection
 	var hookReadErrLogged bool
+	var hookRunningSince time.Time // RunningSince of the last good hook state
+	var cancelledRun time.Time     // hookRunningSince of a turn inferred as cancelled
 	debounceDelay := time.Duration(DebounceDelay) * time.Second
 	idleThreshold := 1 * time.Second
 
@@ -305,11 +312,26 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 				}
 			} else if hs != nil {
 				hookState = hs.AggregateState()
+				hookRunningSince = hs.RunningSince()
 			}
 			detection := detectionPTY
 			if hookState != "" {
 				state = hookState
 				detection = detectionHook
+
+				// kiro-cli runs no Stop hook for a cancelled turn. Treat the
+				// turn as over once the screen shows the idle input box and
+				// stays quiet; a new prompt changes hookRunningSince and makes
+				// the session running again.
+				if state == StateRunning {
+					if !cancelledRun.IsZero() && cancelledRun.Equal(hookRunningSince) {
+						state = StateWaiting
+					} else if cancelInferred(hookRunningSince, screen.snapshot(), now) {
+						cancelledRun = hookRunningSince
+						state = StateWaiting
+						logToFile(standalone, "PID %d: turn ended without a Stop hook (cancelled?): idle input box, no output for %v", cmd.Process.Pid, cancelIdleThreshold)
+					}
+				}
 			}
 			updateStatus(state, strings.Join(args, " "), cmd.Process.Pid, line, lineIdle, detection)
 
