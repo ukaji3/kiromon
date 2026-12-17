@@ -53,7 +53,8 @@ kiromon -c say -ms "{time}、タスクを開始したのだ" -me "{time}、タ�
 | `-c <cmd>` | 状態変化時に実行するコマンド（必須） |
 | `-ms <msg>` | 開始時（running状態）のメッセージ。省略時は開始時の通知なし |
 | `-me <msg>` | 終了時（waiting状態）のメッセージ。省略時は終了時の通知なし |
-| `-log <path>` | ログファイルパス（デフォルト: `kiromon.log`） |
+| `-log <path>` | ログファイルパス。省略時はファイルに出力せず、syslog にだけ記録する（設定ファイルの `log_path` でも指定できる） |
+| `-min-duration <dur>` | これより短いタスクでは終了を通知しない（開始の通知は出る）。`5s`、`1m30s` のように指定する |
 | `--` | これ以降を監視対象コマンドとして扱う（オプションの区切り） |
 
 #### プレースホルダ
@@ -81,8 +82,8 @@ kiromon -c notify-send -ms "開始" -me "完了" -- some-cmd --verbose --debug
 
 #### 動作
 
-- 監視ログは `kiromon.log` に出力（`-log` で変更可能）
-- 通知コマンドの出力も同ファイルに記録
+- 監視ログは syslog に出力（`journalctl -t kiromon` で確認できる）。`-log` か設定ファイルの `log_path` を指定すると、そのファイルにも出力
+- 通知コマンドの出力も同じ出力先に記録
 - ターミナルにはコマンドの出力のみ表示
 - 状態変化後1秒間安定してから通知（デバウンス処理）
 
@@ -318,7 +319,7 @@ done
 
 ## 設定ファイル
 
-`~/.config/kiromon/config.yaml` でデフォルト設定を管理できます（オプション）。
+`~/.config/kiromon/config.yaml` でデフォルト設定を管理できます（オプション）。環境変数 `XDG_CONFIG_HOME` が設定されているときは `$XDG_CONFIG_HOME/kiromon/config.yaml` を使います。
 
 `kiromon -init` で設定ファイルのテンプレートを作成できます。
 
