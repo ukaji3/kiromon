@@ -68,6 +68,14 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 	// Create command
 	cmd := exec.Command(args[0], args[1:]...)
 
+	// Hook integration: tell the wrapped command (and the kiro-cli hooks it
+	// runs) where to report lifecycle events. Remove leftovers from a previous
+	// process that had the same PID.
+	hookFile := hookStatePath(getStatusDir(), os.Getpid())
+	os.Remove(hookFile)
+	os.Remove(hookFile + hookLockSuffix)
+	cmd.Env = childEnv(os.Environ(), os.Getpid(), hookFile)
+
 	// Start with PTY
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
@@ -109,7 +117,7 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 	// Initialize status
 	lastActivity = time.Now()
 	processStartTime = time.Now()
-	updateStatus(StateRunning, strings.Join(args, " "), cmd.Process.Pid, "", false)
+	updateStatus(StateRunning, strings.Join(args, " "), cmd.Process.Pid, "", false, detectionPTY)
 
 	// Handle signals
 	sigCh := make(chan os.Signal, 1)
@@ -120,11 +128,13 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 		}
 	}()
 
-	// Copy stdin to pty (with activity tracking)
+	// Copy stdin to pty (with activity tracking). os.Stdin is captured here so
+	// the goroutine does not read the package variable after this returns.
+	stdin := os.Stdin
 	go func() {
 		buf := make([]byte, 1024)
 		for {
-			n, err := os.Stdin.Read(buf)
+			n, err := stdin.Read(buf)
 			if err != nil {
 				return
 			}
@@ -143,6 +153,7 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 	}()
 
 	// Copy pty to stdout (with buffering and activity tracking)
+	screen := &outputTracker{}
 	go func() {
 		buf := make([]byte, 4096)
 		lineBuf := strings.Builder{}
@@ -161,6 +172,10 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 			activityMu.Lock()
 			lastActivity = time.Now()
 			activityMu.Unlock()
+
+			// Cancelled-turn inference sees all output, including the
+			// echo-suppression window below (see outputTracker).
+			screen.feed(buf[:n], time.Now())
 
 			// Skip currentLine update if stdin input was recent (echo suppression)
 			stdinMu.RLock()
@@ -225,14 +240,29 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 	var lastState string
 	var lastNotifiedState string
 	var stateChangeTime time.Time
+	var hookState string    // last aggregated hook state; "" until a hook reports
+	var hookModeActive bool // standalone notifier has switched to hook detection
+	var hookReadErrLogged bool
+	var hookRunningSince time.Time // RunningSince of the last good hook state
+	var cancelledRun time.Time     // hookRunningSince of a turn inferred as cancelled
 	debounceDelay := time.Duration(DebounceDelay) * time.Second
 	idleThreshold := 1 * time.Second
 
+	updaterDone := make(chan struct{})
+	updaterStopped := make(chan struct{})
+
 	go func() {
+		defer close(updaterStopped)
 		ticker := time.NewTicker(time.Duration(StatusInterval) * time.Millisecond)
 		defer ticker.Stop()
 
-		for range ticker.C {
+		for {
+			select {
+			case <-updaterDone:
+				return
+			case <-ticker.C:
+			}
+
 			currentLineMu.RLock()
 			line := currentLine
 			currentLineMu.RUnlock()
@@ -270,10 +300,72 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 			if lineIdle {
 				state = StateWaiting
 			}
-			updateStatus(state, strings.Join(args, " "), cmd.Process.Pid, line, lineIdle)
+
+			// Hook detection: once kiro-cli hooks have reported an event, the
+			// hook state is authoritative and the terminal-output inference
+			// above is only kept for the idle_detected diagnostic. A read error
+			// keeps the last good hook state instead of falling back.
+			if hs, err := readHookState(hookFile); err != nil {
+				if !hookReadErrLogged {
+					logToFile(standalone, "Hook state read error: %v", err)
+					hookReadErrLogged = true
+				}
+			} else if hs != nil {
+				hookState = hs.AggregateState()
+				hookRunningSince = hs.RunningSince()
+			}
+			detection := detectionPTY
+			if hookState != "" {
+				state = hookState
+				detection = detectionHook
+
+				// kiro-cli runs no Stop hook for a cancelled turn. Treat the
+				// turn as over once the screen shows the idle input box and
+				// stays quiet; a new prompt changes hookRunningSince and makes
+				// the session running again.
+				if state == StateRunning {
+					if !cancelledRun.IsZero() && cancelledRun.Equal(hookRunningSince) {
+						state = StateWaiting
+					} else if cancelInferred(hookRunningSince, screen.snapshot(), now) {
+						cancelledRun = hookRunningSince
+						state = StateWaiting
+						logToFile(standalone, "PID %d: turn ended without a Stop hook (cancelled?): idle input box, no output for %v", cmd.Process.Pid, cancelIdleThreshold)
+					}
+				}
+			}
+			updateStatus(state, strings.Join(args, " "), cmd.Process.Pid, line, lineIdle, detection)
 
 			// Standalone mode: check for state changes and notify with debounce
 			if standalone != nil {
+				debounce := debounceDelay
+				if detection == detectionHook {
+					// Hook events mark exact transitions, so no debounce.
+					debounce = 0
+					if !hookModeActive {
+						// Switching detection source. kiro-cli runs SessionStart
+						// together with the first prompt, so the first hook state
+						// is normally running: a real task start that must be
+						// notified. A first state of waiting is adopted silently,
+						// because switching sources is not a task transition.
+						hookModeActive = true
+						if lastState == "" {
+							standalone.TaskStartMu.Lock()
+							standalone.TaskStartTime = now
+							standalone.TaskStartMu.Unlock()
+						}
+						lastState = state
+						stateChangeTime = now
+						if state == StateWaiting {
+							lastNotifiedState = state
+						} else {
+							// Notify on the next tick (debounce is 0 here).
+							lastNotifiedState = StateWaiting
+						}
+						logToFile(standalone, "PID %d: switched to kiro-cli hook detection (%s)", cmd.Process.Pid, state)
+						continue
+					}
+				}
+
 				// Initialize lastState on first iteration
 				if lastState == "" {
 					lastState = state
@@ -294,7 +386,7 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 					stateChangeTime = time.Now()
 				} else if lastState == state && lastNotifiedState != state {
 					// State is stable, check if debounce delay has passed
-					if time.Since(stateChangeTime) >= debounceDelay {
+					if time.Since(stateChangeTime) >= debounce {
 						var message string
 						standalone.TaskStartMu.Lock()
 						taskStart := standalone.TaskStartTime
@@ -347,12 +439,17 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 		}
 	}()
 
-	// Wait for command to finish
+	// Wait for command to finish, then stop the status updater so it cannot
+	// rewrite the status file after it is removed.
 	err = cmd.Wait()
-	updateStatus(StateStopped, strings.Join(args, " "), cmd.Process.Pid, "", false)
+	close(updaterDone)
+	<-updaterStopped
+	updateStatus(StateStopped, strings.Join(args, " "), cmd.Process.Pid, "", false, "")
 
-	// Cleanup: remove status file on exit
+	// Cleanup: remove status and hook state files on exit
 	os.Remove(statusFile)
+	os.Remove(hookFile)
+	os.Remove(hookFile + hookLockSuffix)
 
 	// Close log resources if standalone mode
 	if standalone != nil {
@@ -424,8 +521,9 @@ func promptInRecentLines(n int) bool {
 	return false
 }
 
-// updateStatus writes the current status to the status file
-func updateStatus(state, command string, pid int, lastLine string, idleDetected bool) {
+// updateStatus writes the current status to the status file.
+// detection is detectionPTY or detectionHook ("" omits the field).
+func updateStatus(state, command string, pid int, lastLine string, idleDetected bool, detection string) {
 	bufferMu.RLock()
 	lines := make([]string, len(screenBuffer))
 	copy(lines, screenBuffer)
@@ -441,15 +539,16 @@ func updateStatus(state, command string, pid int, lastLine string, idleDetected 
 	}
 
 	status := Status{
-		State:         state,
-		Command:       command,
-		PID:           pid,
-		StartTime:     processStartTime,
-		UpdatedAt:     time.Now(),
-		LastLines:     lines,
-		LastLine:      lastLine,
-		IdleDetected:  idleDetected,
-		IdleSeconds:   idle,
+		State:        state,
+		Command:      command,
+		PID:          pid,
+		StartTime:    processStartTime,
+		UpdatedAt:    time.Now(),
+		LastLines:    lines,
+		LastLine:     lastLine,
+		IdleDetected: idleDetected,
+		IdleSeconds:  idle,
+		Detection:    detection,
 	}
 
 	data, _ := json.MarshalIndent(status, "", "  ")

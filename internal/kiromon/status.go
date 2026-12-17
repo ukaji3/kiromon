@@ -13,15 +13,18 @@ import (
 
 // Status represents the current state of a monitored process
 type Status struct {
-	State         string    `json:"state"`
-	Command       string    `json:"command"`
-	PID           int       `json:"pid"`
-	StartTime     time.Time `json:"start_time"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	LastLines     []string  `json:"last_lines"`
-	LastLine      string    `json:"last_line"`
-	IdleDetected  bool      `json:"idle_detected"`
-	IdleSeconds   float64   `json:"idle_seconds"`
+	State        string    `json:"state"`
+	Command      string    `json:"command"`
+	PID          int       `json:"pid"`
+	StartTime    time.Time `json:"start_time"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	LastLines    []string  `json:"last_lines"`
+	LastLine     string    `json:"last_line"`
+	IdleDetected bool      `json:"idle_detected"`
+	IdleSeconds  float64   `json:"idle_seconds"`
+	// Detection is the state source: "hook" (kiro-cli hooks) or "pty"
+	// (terminal-output inference).
+	Detection string `json:"detection,omitempty"`
 }
 
 // getStatusDir returns the directory for status files
@@ -50,6 +53,16 @@ func cleanupStaleFiles() {
 
 	now := time.Now()
 	for _, entry := range entries {
+		// Hook state and lock files belong to a wrapper process. They are
+		// written only on hook events, so age says nothing; remove them once
+		// the wrapper is gone.
+		if pid, ok := parseHookFilePID(entry.Name()); ok {
+			if err := syscall.Kill(pid, 0); err != nil {
+				os.Remove(filepath.Join(dir, entry.Name()))
+			}
+			continue
+		}
+
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}

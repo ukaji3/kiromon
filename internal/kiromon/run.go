@@ -4,6 +4,12 @@ import "os"
 
 // Run is the main entry point for kiromon
 func Run() int {
+	// Hook mode first: kiro-cli runs it on every prompt and turn end in every
+	// session, so it must stay minimal and silent (no stale-file cleanup here).
+	if len(os.Args) >= 2 && os.Args[1] == "-hook" {
+		return runHookCommand()
+	}
+
 	// Cleanup stale files on startup
 	cleanupStaleFiles()
 
@@ -17,6 +23,11 @@ func Run() int {
 	if len(os.Args) >= 2 && os.Args[1] == "-init" {
 		initConfig()
 		return 0
+	}
+
+	// Check for -init-hooks option
+	if len(os.Args) >= 2 && os.Args[1] == "-init-hooks" {
+		return initHooks()
 	}
 
 	// Check mode: wrapper or status checker
