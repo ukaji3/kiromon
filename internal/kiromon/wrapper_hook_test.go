@@ -59,6 +59,7 @@ type wrappedRun struct {
 	statusPath string
 	statePath  string
 	env        map[string]string
+	stdinW     *os.File // the wrapper's stdin; see input
 	finished   chan struct{}
 }
 
@@ -83,13 +84,16 @@ func startWrapped(t *testing.T) *wrappedRun {
 		t.Fatal(err)
 	}
 
-	// Keep the wrapper away from the developer's terminal (raw mode, stdin).
-	devnull, err := os.Open(os.DevNull)
+	// Keep the wrapper away from the developer's terminal (raw mode, stdin):
+	// its stdin is a pipe that the test writes to (see input).
+	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.stdinW = stdinW
 	oldStdin := os.Stdin
-	os.Stdin = devnull
+	os.Stdin = stdinR
+	resetWrapperGlobals()
 
 	wrapperLog := filepath.Join(work, "wrapper.log")
 	logFile, err := os.Create(wrapperLog)
@@ -104,7 +108,8 @@ func startWrapped(t *testing.T) *wrappedRun {
 			t.Error("runWrapper did not return after the child was told to quit")
 		}
 		os.Stdin = oldStdin
-		devnull.Close()
+		stdinW.Close() // EOF ends the wrapper's stdin copy goroutine
+		stdinR.Close()
 		if t.Failed() {
 			b, _ := os.ReadFile(wrapperLog)
 			t.Logf("wrapper log:\n%s", b)
@@ -172,6 +177,24 @@ func (r *wrappedRun) say(s string) {
 		return os.IsNotExist(err)
 	})
 	time.Sleep(100 * time.Millisecond)
+}
+
+// input writes s to the wrapper's stdin, as typed keys or terminal replies.
+func (r *wrappedRun) input(s string) {
+	r.t.Helper()
+	if _, err := r.stdinW.WriteString(s); err != nil {
+		r.t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+}
+
+// waitPTYState waits for a state inferred from terminal output.
+func (r *wrappedRun) waitPTYState(want string, timeout time.Duration) {
+	r.t.Helper()
+	waitFor(r.t, timeout, "status "+want+" via pty", func() bool {
+		s, err := readStatusWithLock(r.statusPath)
+		return err == nil && s.Detection == detectionPTY && s.State == want
+	})
 }
 
 // quit tells the child to exit (idempotent).
@@ -250,7 +273,8 @@ func (r *wrappedRun) assertCleanedUp() {
 // kiro-cli 3.10.2: no event until the first prompt, which brings
 // UserPromptSubmit and SessionStart together. The switch to hook detection
 // must notify that first task start, and {duration} must be measured from
-// the prompt, not from the wrapper start.
+// the prompt, not from the wrapper start. No Enter is typed: the startup
+// gate applies to terminal-output inference only.
 func TestWrapperHookDetectionFirstPrompt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs a wrapped command for several seconds")
@@ -363,4 +387,25 @@ func TestWrapperHookDetectionCancelledTurn(t *testing.T) {
 	r.waitNotified("START", "END [0-9]+秒", "START", "END [0-9]+秒")
 
 	r.assertCleanedUp()
+}
+
+// resetWrapperGlobals clears the package-level wrapper state that a previous
+// runWrapper in the same test binary left behind (in production runWrapper
+// runs once per process).
+func resetWrapperGlobals() {
+	bufferMu.Lock()
+	screenBuffer = nil
+	bufferMu.Unlock()
+	activityMu.Lock()
+	lastActivity, lastOutput = time.Time{}, time.Time{}
+	activityMu.Unlock()
+	currentLineMu.Lock()
+	currentLine = ""
+	currentLineMu.Unlock()
+	stdinMu.Lock()
+	lastStdinInput = time.Time{}
+	stdinMu.Unlock()
+	promptSeenMu.Lock()
+	lastPromptSeen = time.Time{}
+	promptSeenMu.Unlock()
 }
