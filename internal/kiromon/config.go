@@ -5,6 +5,7 @@ import (
 	"log/syslog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -86,6 +87,21 @@ func loadConfig() *FileConfig {
 	return globalConfig
 }
 
+// expandHome expands a leading "~" or "~/" in a path from the config file to
+// the user's home directory. A shell does this for command-line arguments,
+// but a value read from YAML reaches kiromon unexpanded. "~user" forms are
+// left unchanged, as is the path when the home directory is unknown.
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~"))
+}
+
 // getPreset returns preset config for a command name
 func getPreset(cmdName string) *PresetConfig {
 	config := loadConfig()
@@ -97,7 +113,6 @@ func getPreset(cmdName string) *PresetConfig {
 	}
 	return nil
 }
-
 
 // defaultConfigContent is the default config file content
 const defaultConfigContent = `# kiromon 設定ファイル

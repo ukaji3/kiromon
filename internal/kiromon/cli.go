@@ -249,7 +249,7 @@ func runStandalone() {
 			command = config.DefaultCommand
 		}
 		if logPath == "" && config.LogPath != "" {
-			logPath = config.LogPath
+			logPath = expandHome(config.LogPath)
 		}
 	}
 
