@@ -18,7 +18,7 @@ Kiro にタスクを依頼して完了した際に、読み上げソフトなど
 ## インストール
 
 ```bash
-go install github.com/ukaji3/kiromon@latest
+go install github.com/ukaji3/kiromon/cmd/kiromon@latest
 ```
 
 または、ソースからビルド:
