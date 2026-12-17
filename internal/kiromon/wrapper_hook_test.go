@@ -38,10 +38,23 @@ func readLines(path string) []string {
 	return out
 }
 
+// childScript is the wrapped command. It dumps its PID and the hook
+// environment it received, then writes the content of $2/say to its output
+// whenever that file appears, until $2/quit appears (or about 30 s pass).
+const childScript = `printf '%s %s %s' "$$" "$KIROMON_WRAPPER_PID" "$KIROMON_HOOK_STATE" > "$1"
+i=0
+while [ ! -f "$2/quit" ] && [ "$i" -lt 600 ]; do
+  if [ -f "$2/say" ]; then cat "$2/say"; rm -f "$2/say"; fi
+  sleep 0.05
+  i=$((i + 1))
+done`
+
 // wrappedRun is a command running under runWrapper in standalone mode, with
-// helpers to feed it kiro-cli hook events the way kiro-cli would.
+// helpers to feed it kiro-cli hook events the way kiro-cli would and to make
+// it draw output the way the kiro-cli TUI would.
 type wrappedRun struct {
 	t          *testing.T
+	ctl        string // control directory read by childScript
 	notifyLog  string
 	statusPath string
 	statePath  string
@@ -49,14 +62,21 @@ type wrappedRun struct {
 	finished   chan struct{}
 }
 
-// startWrapped starts `sh -c` under runWrapper. The child dumps its PID and
-// the hook environment it received, then sleeps for childSecs.
-func startWrapped(t *testing.T, childSecs int) *wrappedRun {
+// startWrapped starts childScript under runWrapper.
+func startWrapped(t *testing.T) *wrappedRun {
 	t.Helper()
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	work := t.TempDir()
 
-	r := &wrappedRun{t: t, notifyLog: filepath.Join(work, "notify.log"), finished: make(chan struct{})}
+	r := &wrappedRun{
+		t:         t,
+		ctl:       filepath.Join(work, "ctl"),
+		notifyLog: filepath.Join(work, "notify.log"),
+		finished:  make(chan struct{}),
+	}
+	if err := os.Mkdir(r.ctl, 0700); err != nil {
+		t.Fatal(err)
+	}
 	notifyScript := filepath.Join(work, "notify.sh")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '" + r.notifyLog + "'\n"
 	if err := os.WriteFile(notifyScript, []byte(script), 0700); err != nil {
@@ -77,10 +97,11 @@ func startWrapped(t *testing.T, childSecs int) *wrappedRun {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		r.quit()
 		select {
 		case <-r.finished:
-		case <-time.After(time.Duration(childSecs+10) * time.Second):
-			t.Error("runWrapper did not return after the child exited")
+		case <-time.After(15 * time.Second):
+			t.Error("runWrapper did not return after the child was told to quit")
 		}
 		os.Stdin = oldStdin
 		devnull.Close()
@@ -98,10 +119,9 @@ func startWrapped(t *testing.T, childSecs int) *wrappedRun {
 	}
 
 	envOut := filepath.Join(work, "env.txt")
-	child := `printf '%s %s %s' "$$" "$KIROMON_WRAPPER_PID" "$KIROMON_HOOK_STATE" > "$1"; sleep ` + strconv.Itoa(childSecs)
 	go func() {
 		defer close(r.finished)
-		runWrapper([]string{"/bin/sh", "-c", child, "sh", envOut}, cfg)
+		runWrapper([]string{"/bin/sh", "-c", childScript, "sh", envOut, r.ctl}, cfg)
 	}()
 
 	var childPID int
@@ -135,6 +155,30 @@ func startWrapped(t *testing.T, childSecs int) *wrappedRun {
 	return r
 }
 
+// say makes the child write s to the PTY and returns after the wrapper has
+// had time to read it.
+func (r *wrappedRun) say(s string) {
+	r.t.Helper()
+	path := filepath.Join(r.ctl, "say")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(s), 0600); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		r.t.Fatal(err)
+	}
+	waitFor(r.t, 3*time.Second, "child to write output", func() bool {
+		_, err := os.Stat(path)
+		return os.IsNotExist(err)
+	})
+	time.Sleep(100 * time.Millisecond)
+}
+
+// quit tells the child to exit (idempotent).
+func (r *wrappedRun) quit() {
+	os.WriteFile(filepath.Join(r.ctl, "quit"), nil, 0600)
+}
+
 func (r *wrappedRun) send(event, session string) {
 	r.t.Helper()
 	if _, err := runHook(strings.NewReader(eventJSON(event, session)), envFunc(r.env), time.Now()); err != nil {
@@ -142,12 +186,32 @@ func (r *wrappedRun) send(event, session string) {
 	}
 }
 
+func (r *wrappedRun) statusIs(want string) bool {
+	s, err := readStatusWithLock(r.statusPath)
+	return err == nil && s.Detection == detectionHook && s.State == want
+}
+
+func (r *wrappedRun) waitStateWithin(want string, timeout time.Duration) {
+	r.t.Helper()
+	waitFor(r.t, timeout, "status "+want+" via hook", func() bool { return r.statusIs(want) })
+}
+
 func (r *wrappedRun) waitState(want string) {
 	r.t.Helper()
-	waitFor(r.t, 3*time.Second, "status "+want+" via hook", func() bool {
-		s, err := readStatusWithLock(r.statusPath)
-		return err == nil && s.Detection == detectionHook && s.State == want
-	})
+	r.waitStateWithin(want, 3*time.Second)
+}
+
+// holdState checks that the status stays want for d.
+func (r *wrappedRun) holdState(want string, d time.Duration) {
+	r.t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if !r.statusIs(want) {
+			s, err := readStatusWithLock(r.statusPath)
+			r.t.Fatalf("status left %q within %v: %+v (err %v)", want, d, s, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // waitNotified waits until the notifications match the patterns exactly.
@@ -169,10 +233,11 @@ func (r *wrappedRun) waitNotified(patterns ...string) {
 
 func (r *wrappedRun) assertCleanedUp() {
 	r.t.Helper()
+	r.quit()
 	select {
 	case <-r.finished:
 	case <-time.After(15 * time.Second):
-		r.t.Fatal("runWrapper did not return after the child exited")
+		r.t.Fatal("runWrapper did not return after the child was told to quit")
 	}
 	for _, p := range []string{r.statusPath, r.statePath, r.statePath + hookLockSuffix} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -190,7 +255,7 @@ func TestWrapperHookDetectionFirstPrompt(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs a wrapped command for several seconds")
 	}
-	r := startWrapped(t, 9)
+	r := startWrapped(t)
 
 	r.send(hookEventUserPromptSubmit, "main")
 	r.send(hookEventSessionStart, "main")
@@ -224,7 +289,7 @@ func TestWrapperHookDetectionSilentSwitch(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs a wrapped command for several seconds")
 	}
-	r := startWrapped(t, 8)
+	r := startWrapped(t)
 
 	r.send(hookEventSessionStart, "main")
 	r.waitState(StateWaiting)
@@ -239,6 +304,63 @@ func TestWrapperHookDetectionSilentSwitch(t *testing.T) {
 	r.send(hookEventStop, "main")
 	r.waitState(StateWaiting)
 	r.waitNotified("START", "END [01]秒")
+
+	r.assertCleanedUp()
+}
+
+// TestWrapperHookDetectionCancelledTurn reproduces a turn cancelled with
+// Ctrl+C in kiro-cli 3.10.2: no Stop hook, the input box goes back to its idle
+// placeholder, a "Cancelled streaming" line follows and the screen goes
+// quiet. The turn must end about cancelIdleThreshold later, the next prompt
+// must start a new task, and neither an idle box left over from before the
+// prompt nor a quiet screen while working may end a turn.
+func TestWrapperHookDetectionCancelledTurn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a wrapped command for several seconds")
+	}
+	const (
+		idleBox    = "\r\n\x1b[2K› ask a question or describe a task ↵"
+		workingBox = "\r\n\x1b[2K› Kiro is working · 5s · Type to steer · Ctrl+S to queue"
+		cancelled  = "\r\n• Cancelled streaming"
+	)
+	quiet := cancelIdleThreshold + 1500*time.Millisecond
+	r := startWrapped(t)
+
+	// The idle box is on screen before the first prompt.
+	r.say(idleBox)
+	r.send(hookEventUserPromptSubmit, "main")
+	r.send(hookEventSessionStart, "main")
+	r.waitState(StateRunning)
+	r.waitNotified("START")
+	r.holdState(StateRunning, quiet) // the old idle box does not end the turn
+
+	// The idle placeholder text drawn during the turn (for example quoted in
+	// the reply), then the working placeholder, then a quiet screen: still
+	// working.
+	r.say(idleBox + workingBox)
+	r.holdState(StateRunning, quiet)
+	r.waitNotified("START")
+
+	// Ctrl+C: idle box, then the cancel line, then nothing.
+	r.say(idleBox + cancelled)
+	r.waitStateWithin(StateWaiting, cancelIdleThreshold+2*time.Second)
+	r.waitNotified("START", "END [0-9]+秒")
+	// Typing the next prompt draws output but does not start a task.
+	r.say("\r\x1b[2K› next pro")
+	r.holdState(StateWaiting, time.Second)
+	r.waitNotified("START", "END [0-9]+秒")
+
+	// The next prompt starts a new task although the screen still shows
+	// the idle box from the cancelled turn.
+	r.send(hookEventUserPromptSubmit, "main")
+	r.waitState(StateRunning)
+	r.waitNotified("START", "END [0-9]+秒", "START")
+	r.holdState(StateRunning, quiet)
+
+	r.say(workingBox)
+	r.send(hookEventStop, "main")
+	r.waitState(StateWaiting)
+	r.waitNotified("START", "END [0-9]+秒", "START", "END [0-9]+秒")
 
 	r.assertCleanedUp()
 }

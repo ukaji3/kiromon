@@ -54,6 +54,30 @@ func TestHookStateAggregate(t *testing.T) {
 	}
 }
 
+func TestHookStateRunningSince(t *testing.T) {
+	hs := newHookState(100)
+	if got := hs.RunningSince(); !got.IsZero() {
+		t.Errorf("empty RunningSince = %v, want zero", got)
+	}
+	t1 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	t2 := t1.Add(time.Minute)
+	hs.Sessions["a"] = HookSession{State: StateRunning, Since: t1}
+	hs.Sessions["b"] = HookSession{State: StateWaiting, Since: t2.Add(time.Hour)}
+	if got := hs.RunningSince(); !got.Equal(t1) {
+		t.Errorf("RunningSince = %v, want %v (waiting sessions ignored)", got, t1)
+	}
+	hs.Sessions["c"] = HookSession{State: StateRunning, Since: t2}
+	if got := hs.RunningSince(); !got.Equal(t2) {
+		t.Errorf("RunningSince = %v, want latest %v", got, t2)
+	}
+
+	// A new prompt in a session that is already running moves the time.
+	applyHookEvent(hs, hookEvent{hookEventUserPromptSubmit, "a"}, "", t2.Add(time.Second))
+	if got := hs.RunningSince(); !got.Equal(t2.Add(time.Second)) {
+		t.Errorf("RunningSince after new prompt = %v, want %v", got, t2.Add(time.Second))
+	}
+}
+
 func TestApplyHookEvent(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	tests := []struct {
