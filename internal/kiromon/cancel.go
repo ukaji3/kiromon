@@ -92,7 +92,10 @@ func (o *outputTracker) feed(b []byte, now time.Time) {
 	if len(o.lineBuf) > maxTrackedLineBytes {
 		keep := o.lineBuf[len(o.lineBuf)-maxTrackedLineBytes/2:]
 		o.lineBuf = append(o.lineBuf[:0], keep...)
-		o.scannedLen = 0
+		// The kept tail was scanned already: at chunk end above, or at the
+		// CR when the chunk ended with one. Rescanning it at the next scan
+		// point would record an old placeholder again with a later time.
+		o.scannedLen = len(o.lineBuf)
 	}
 }
 

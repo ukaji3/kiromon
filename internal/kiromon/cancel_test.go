@@ -84,6 +84,24 @@ func TestOutputTrackerBoundsLineBuffer(t *testing.T) {
 	}
 }
 
+func TestOutputTrackerTruncationKeepsSightingTime(t *testing.T) {
+	var o outputTracker
+	pad := strings.Repeat("\x1b[1Cx", maxTrackedLineBytes/4) // > maxTrackedLineBytes, no CR/LF
+	// The idle box is drawn at 1 s at the end of an over-long line, which
+	// truncates the line buffer.
+	o.feed([]byte(pad+"› ask a question or describe a task"), at(1))
+	// A prompt is submitted at 3 s; at 5 s a CR arrives and nothing new is
+	// drawn. The old idle box must keep its 1 s sighting time.
+	o.feed([]byte("\r"), at(5))
+	s := o.snapshot()
+	if !s.MarkerAt.Equal(at(1)) {
+		t.Errorf("MarkerAt = %v, want %v (rescanned after truncation)", s.MarkerAt, at(1))
+	}
+	if cancelInferred(at(3), s, at(9)) {
+		t.Error("cancelInferred = true for an idle box drawn before the prompt")
+	}
+}
+
 func TestCancelInferred(t *testing.T) {
 	running := at(10)
 	idle := outputSnapshot{LastOutput: at(12), MarkerAt: at(12), IdleLast: true}
