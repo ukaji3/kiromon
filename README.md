@@ -26,7 +26,7 @@ go install github.com/ukaji3/kiromon@latest
 ```bash
 git clone https://github.com/ukaji3/kiromon.git
 cd kiromon
-go build -o kiromon .
+go build -o kiromon ./cmd/kiromon
 ```
 
 ## 使い方
@@ -44,9 +44,6 @@ kiromon -c voicevox-speak-standalone -ms "{time}、タスクを開始したの�
 
 # macOSのsayコマンドで読み上げ（開始・終了両方）
 kiromon -c say -ms "{time}、タスクを開始したのだ" -me "{time}、タスクを終了したのだ。処理時間は、{duration}だったのだ。" kiro-cli chat -a -r
-
-# カスタムプロンプトパターン
-kiromon -c notify-send -me "完了" -r '> ?$'
 ```
 
 #### オプション
@@ -56,7 +53,6 @@ kiromon -c notify-send -me "完了" -r '> ?$'
 | `-c <cmd>` | 状態変化時に実行するコマンド（必須） |
 | `-ms <msg>` | 開始時（running状態）のメッセージ。省略時は開始時の通知なし |
 | `-me <msg>` | 終了時（waiting状態）のメッセージ。省略時は終了時の通知なし |
-| `-r <regex>` | カスタムプロンプトパターン（デフォルト: `> ?$`） |
 | `-log <path>` | ログファイルパス（デフォルト: `kiromon.log`） |
 | `--` | これ以降を監視対象コマンドとして扱う（オプションの区切り） |
 
@@ -273,8 +269,9 @@ kiromonはファイルベースのIPCを使用して、ラッパープロセス�
   "updated_at": "2024-01-01T12:01:00Z",
   "last_lines": ["output line 1", "output line 2"],
   "last_line": "> ",
-  "prompt_matched": true,
-  "idle_seconds": 5.2
+  "idle_detected": true,
+  "idle_seconds": 5.2,
+  "detection": "pty"
 }
 ```
 
@@ -285,7 +282,7 @@ kiromonはファイルベースのIPCを使用して、ラッパープロセス�
 | `pid` | プロセスID |
 | `last_lines` | 直近20行の出力 |
 | `last_line` | 現在の行（プロンプト検出用） |
-| `prompt_matched` | プロンプトパターンにマッチしたか |
+| `idle_detected` | 画面出力からの推定で入力待ちと判定したか（フックで検出しているあいだも参考値として記録） |
 | `idle_seconds` | 最後のI/Oからの経過秒数 |
 | `detection` | 状態の検出方法。`hook`（kiro-cli のフック）または `pty`（画面出力からの推定） |
 
@@ -335,16 +332,11 @@ default_command: notify-send
 log_path: ~/kiromon.log
 
 # コマンドごとのプリセット
-# プロンプトパターンはコマンドごとに異なるため、プリセットで個別に設定
-# パターンは行中に含まれるかどうかでマッチします
 presets:
   kiro-cli:
     command: voicevox-speak-standalone
-    prompt_pattern: '!> '
     start_msg: "{time}、タスクを開始したのだ"
     end_msg: "{time}、タスクを終了したのだ。処理時間は、{duration}だったのだ。"
-  python:
-    prompt_pattern: '>>> '
 ```
 
 設定ファイルが存在しない場合は、組み込みのデフォルト値が使用されます。
