@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -131,6 +132,7 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 	// Copy stdin to pty (with activity tracking). os.Stdin is captured here so
 	// the goroutine does not read the package variable after this returns.
 	stdin := os.Stdin
+	var enterSeen atomic.Bool // startup gate, see startup.go
 	go func() {
 		buf := make([]byte, 1024)
 		for {
@@ -145,6 +147,9 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 				stdinMu.Lock()
 				lastStdinInput = time.Now()
 				stdinMu.Unlock()
+				if !enterSeen.Load() && isEnterInput(buf[:n]) {
+					enterSeen.Store(true)
+				}
 				if _, err := ptmx.Write(buf[:n]); err != nil {
 					return // PTY closed
 				}
@@ -387,6 +392,24 @@ func runWrapper(args []string, standalone *StandaloneConfig) {
 				} else if lastState == state && lastNotifiedState != state {
 					// State is stable, check if debounce delay has passed
 					if time.Since(stateChangeTime) >= debounce {
+						// Startup gate: before the first Enter, a change
+						// inferred from terminal output is the program
+						// starting up, not a task.
+						if detection == detectionPTY && !enterSeen.Load() {
+							if state == StateRunning {
+								standalone.TaskStartMu.Lock()
+								standalone.TaskStartTime = time.Now()
+								standalone.TaskStartMu.Unlock()
+							}
+							stateIcon := "🔄"
+							if state == StateWaiting {
+								stateIcon = "⏳"
+							}
+							logToFile(standalone, "PID %d: %s %s (startup, not notified: no Enter yet)", cmd.Process.Pid, stateIcon, state)
+							lastNotifiedState = state
+							continue
+						}
+
 						var message string
 						standalone.TaskStartMu.Lock()
 						taskStart := standalone.TaskStartTime
