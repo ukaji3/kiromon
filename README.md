@@ -26,8 +26,10 @@ go install github.com/ukaji3/kiromon/cmd/kiromon@latest
 ```bash
 git clone https://github.com/ukaji3/kiromon.git
 cd kiromon
-go build -o kiromon ./cmd/kiromon
+make build
 ```
+
+`./kiromon` ができます。make がない環境では、同じ処理の `go build -o kiromon ./cmd/kiromon` を実行してください。
 
 ## 使い方
 
